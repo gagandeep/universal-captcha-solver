@@ -6,6 +6,30 @@ This guide shows how to use `universal-captcha-solver` with Playwright to **dete
 
 ## 1. Install
 
+### Option A: Install from PyPI (recommended)
+
+```bash
+pip install universal-captcha-solver
+
+# Playwright browser (needed for Playwright/Chromium runs)
+python -m playwright install chromium
+```
+
+With extras:
+
+```bash
+pip install "universal-captcha-solver[all]"           # common deps
+pip install "universal-captcha-solver[image]"         # ddddocr + Pillow (text/image captchas)
+pip install "universal-captcha-solver[slider]"        # ddddocr + OpenCV + numpy (slider captchas)
+pip install "universal-captcha-solver[recaptcha]"     # SpeechRecognition + pydub (reCAPTCHA audio)
+pip install "universal-captcha-solver[hcaptcha]"      # hcaptcha-challenger[playwright] (hCaptcha AgentV)
+pip install "universal-captcha-solver[cloudflare]"    # requests (CloudflareBypassForScraping server adapter)
+pip install "universal-captcha-solver[puzzle_solver]" # OpenCV + numpy (Puzzle-Captcha-Solver style slider)
+pip install "universal-captcha-solver[stealth]"       # playwright-stealth
+```
+
+### Option B: Install from GitHub (source / development)
+
 ```bash
 git clone https://github.com/gagandeep/universal-captcha-solver.git
 cd universal-captcha-solver
@@ -16,21 +40,8 @@ source .venv/bin/activate
 # install the package (pick extras you need)
 pip install -e ".[all]"
 
-# Playwright browser (needed for Playwright/Chromium runs)
+# Playwright browser
 python -m playwright install chromium
-```
-
-### Optional extras
-
-```bash
-pip install -e ".[image]"          # ddddocr + Pillow (text/image captchas)
-pip install -e ".[slider]"         # ddddocr + OpenCV + numpy (slider captchas)
-pip install -e ".[recaptcha]"      # SpeechRecognition + pydub (reCAPTCHA audio)
-pip install -e ".[hcaptcha]"       # hcaptcha-challenger[playwright] (hCaptcha AgentV)
-pip install -e ".[cloudflare]"     # requests (CloudflareBypassForScraping server adapter)
-pip install -e ".[puzzle_solver]"  # OpenCV + numpy (Puzzle-Captcha-Solver style slider)
-pip install -e ".[stealth]"        # playwright-stealth
-pip install -e ".[all]"            # common deps
 ```
 
 System dependency (for reCAPTCHA audio): install `ffmpeg` and make sure it is on `PATH`.

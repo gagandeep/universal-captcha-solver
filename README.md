@@ -2,6 +2,9 @@
 
 A Playwright-based one-call captcha solver (detect -> plan alternatives -> solve).
 
+- **PyPI:** https://pypi.org/project/universal-captcha-solver/
+- **GitHub:** https://github.com/gagandeep/universal-captcha-solver
+
 A small Python package that adds a **one-call captcha solving** helper for [Playwright](https://playwright.dev/python/).
 
 It **identifies the captcha type**, builds an ordered plan of solving strategies (with alternatives like audio), then tries them until one succeeds. It composes well-known open-source tools (see the [FuckCaptcha solver list](https://github.com/vsmutok/FuckCaptcha/blob/main/docs/solvers.md)) instead of reimplementing everything:
@@ -23,23 +26,35 @@ It **identifies the captcha type**, builds an ordered plan of solving strategies
 
 ## Install
 
+### From PyPI (recommended)
+
 ```bash
-pip install -e .
-# install playwright browsers
+pip install universal-captcha-solver
+# install playwright browser
 python -m playwright install chromium
 ```
 
-Optional extras (pick what you need):
+With extras:
 
 ```bash
-pip install -e ".[image]"      # ddddocr + Pillow (text image captchas)
-pip install -e ".[slider]"     # ddddocr + OpenCV (slider captchas)
-pip install -e ".[recaptcha]"  # SpeechRecognition + pydub (reCAPTCHA audio)
-pip install -e ".[stealth]"    # playwright-stealth
-pip install -e ".[all]"        # everything
+pip install "universal-captcha-solver[all]"        # common deps
+pip install "universal-captcha-solver[recaptcha]"  # reCAPTCHA audio
+pip install "universal-captcha-solver[slider]"     # slider/puzzle
+pip install "universal-captcha-solver[image]"      # image OCR
+pip install "universal-captcha-solver[hcaptcha]"   # hcaptcha-challenger
 ```
 
 For reCAPTCHA audio solving you also need `ffmpeg` installed on your system.
+
+### From GitHub (source)
+
+```bash
+git clone https://github.com/gagandeep/universal-captcha-solver.git
+cd universal-captcha-solver
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[all]"
+python -m playwright install chromium
+```
 
 ## One-call usage (detect -> plan -> solve)
 
@@ -182,13 +197,22 @@ Depending on the target, combine this package with:
 
 See the full step-by-step guide: [`docs/HOW_TO_USE.md`](docs/HOW_TO_USE.md).
 
-Quick start:
+Quick start (PyPI):
 
 ```bash
+pip install "universal-captcha-solver[all]"
+python -m playwright install chromium
+# for reCAPTCHA audio: install ffmpeg (brew install ffmpeg)
+```
+
+Or from source:
+
+```bash
+git clone https://github.com/gagandeep/universal-captcha-solver.git
+cd universal-captcha-solver
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[all]"
 python -m playwright install chromium
-# for reCAPTCHA audio: install ffmpeg (brew install ffmpeg)
 ```
 
 ```python
