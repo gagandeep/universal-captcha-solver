@@ -19,6 +19,9 @@ image = ["ddddocr>=1.4.11", "Pillow>=10.0.0"]
 slider = ["ddddocr>=1.4.11", "opencv-python-headless>=4.8.0", "numpy>=1.24.0"]
 recaptcha = ["SpeechRecognition>=3.10.0", "pydub>=0.25.1"]
 stealth = ["playwright-stealth>=1.0.6"]
+hcaptcha = ["hcaptcha-challenger[playwright]>=0.19.0"]
+cloudflare = ["requests>=2.31.0"]
+puzzle_solver = ["opencv-python-headless>=4.8.0", "numpy>=1.24.0"]
 all = [
   "ddddocr>=1.4.11",
   "Pillow>=10.0.0",
@@ -27,6 +30,7 @@ all = [
   "SpeechRecognition>=3.10.0",
   "pydub>=0.25.1",
   "playwright-stealth>=1.0.6",
+  "requests>=2.31.0",
 ]
 
 [tool.setuptools]

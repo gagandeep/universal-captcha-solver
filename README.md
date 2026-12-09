@@ -10,8 +10,11 @@ It **identifies the captcha type**, builds an ordered plan of solving strategies
 - **ddddocr** (image OCR / slider matching) — optional
 - **OpenCV** (slider gap detection fallback) — optional
 - **SpeechRecognition + pydub/ffmpeg** (reCAPTCHA v2 audio transcription) — optional
-- **hcaptcha-challenger** (hCaptcha image challenges, integration point) — optional
-- **playwright-stealth** (optional stealth hardening)
+- **hcaptcha-challenger** (hCaptcha image challenges via AgentV) — optional (needs `GEMINI_API_KEY`)
+- **GoogleRecaptchaBypass-style audio flow** (adapter, same approach as sarperavci/GoogleRecaptchaBypass)
+- **CloudflareBypassForScraping server** (adapter for `/cookies` / `/turnstile`) — optional
+- **Puzzle-Captcha-Solver style** slider matcher (adapter based on vsmutok/Puzzle-Captcha-Solver) — optional
+- **playwright-stealth / Camoufox** (optional stealth hardening)
 
 > **Important / responsible use**
 > - Use this only on systems you own or are explicitly authorized to test.

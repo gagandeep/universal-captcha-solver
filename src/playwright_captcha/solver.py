@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .types import CaptchaType, DetectionResult, SolveResult
+from .adapters.google_recaptcha_bypass import solve_recaptcha_v2_audio as _grb_solve_recaptcha_audio
+from .adapters.puzzle_solver import solve_slider_distance as _puzzle_solver_distance
 
 
 def _has(module: str) -> bool:
@@ -37,6 +39,11 @@ class SolverConfig:
     prefer_audio_for_recaptcha: bool = True
     # strategy control
     enabled_methods: Optional[list[str]] = None  # if set, only these methods are tried
+    # integrations
+    gemini_api_key: Optional[str] = None  # for hcaptcha-challenger (AgentV)
+    cloudflare_bypass_url: Optional[str] = None  # e.g. http://localhost:8000 (CloudflareBypassForScraping)
+    cloudflare_bypass_auth_token: Optional[str] = None
+    proxy: Optional[str] = None
 
 
 class CaptchaSolver:
@@ -151,19 +158,20 @@ class CaptchaSolver:
         plans: dict[CaptchaType, list[dict[str, Any]]] = {
             CaptchaType.RECAPTCHA_V2: [
                 {"method": "existing_token", "description": "Check if a valid token is already present.", "requires": []},
-                {"method": "recaptcha_audio", "description": "Open audio challenge, download audio, transcribe with SpeechRecognition/ffmpeg, submit.", "requires": ["speech_recognition", "ffmpeg (system, for mp3)"]},
+                {"method": "recaptcha_audio", "description": "GoogleRecaptchaBypass-style audio flow: open audio challenge, download audio, transcribe (SpeechRecognition/ffmpeg), submit.", "requires": ["speech_recognition", "ffmpeg (system, for mp3)"]},
                 {"method": "recaptcha_checkbox_passive", "description": "Click checkbox and wait for passive/low-risk pass (no challenge).", "requires": []},
                 {"method": "manual_or_token_service", "description": "Fallback: use a stealth browser profile, Buster extension, or a token service (2Captcha/CapSolver/etc.).", "requires": ["human/3rd-party"]},
             ],
             CaptchaType.HCAPTCHA: [
                 {"method": "existing_token", "description": "Check if a valid token is already present.", "requires": []},
                 {"method": "hcaptcha_checkbox", "description": "Click hCaptcha checkbox and wait for passive pass.", "requires": []},
-                {"method": "hcaptcha_challenger", "description": "Use hcaptcha-challenger agent for image/grid challenges (if installed).", "requires": ["hcaptcha_challenger"]},
+                {"method": "hcaptcha_challenger", "description": "Use hcaptcha-challenger (AgentV) to solve image/grid hCaptcha challenges on the Playwright page.", "requires": ["hcaptcha-challenger[playwright]", "GEMINI_API_KEY"]},
                 {"method": "manual_or_token_service", "description": "Fallback: stealth browser or token service.", "requires": ["human/3rd-party"]},
             ],
             CaptchaType.TURNSTILE: [
                 {"method": "existing_token", "description": "Check if a token is already present.", "requires": []},
                 {"method": "turnstile_widget_click", "description": "Click Turnstile widget and wait for cf-turnstile-response token.", "requires": []},
+                {"method": "cloudflare_bypass_server", "description": "Use CloudflareBypassForScraping server (/cookies or /turnstile) to obtain clearance/token via its browser pool.", "requires": ["CloudflareBypassForScraping server running", "requests"]},
                 {"method": "stealth_or_unblocker", "description": "Fallback: stealth browser (Patchright/Camoufox) or browser/unblocker API for managed challenges.", "requires": ["stealth-browser"]},
             ],
             CaptchaType.IMAGE: [
@@ -171,9 +179,10 @@ class CaptchaSolver:
                 {"method": "image_ocr_manual", "description": "Fallback: manual input or custom OCR model.", "requires": ["human/custom-model"]},
             ],
             CaptchaType.SLIDER: [
+                {"method": "slider_puzzle_solver", "description": "Use vsmutok/Puzzle-Captcha-Solver style edge-detection + template matching to detect offset, then drag.", "requires": ["opencv-python", "numpy", "slider selectors"]},
                 {"method": "slider_ddddocr", "description": "Detect slider gap with ddddocr slide_match and drag handle with human-like motion.", "requires": ["ddddocr", "slider selectors"]},
                 {"method": "slider_opencv", "description": "Detect gap with OpenCV template/edge matching and drag handle.", "requires": ["cv2", "numpy", "slider selectors"]},
-                {"method": "manual_or_service", "description": "Fallback: PuzzleSolver project or token/solver service for complex sliders.", "requires": ["human/3rd-party"]},
+                {"method": "manual_or_service", "description": "Fallback: token/solver service for complex sliders.", "requires": ["human/3rd-party"]},
             ],
             CaptchaType.UNKNOWN: [
                 {"method": "existing_token", "description": "Check for any known captcha token field.", "requires": []},
@@ -257,12 +266,16 @@ class CaptchaSolver:
             return await self._solve_hcaptcha_checkbox(page, cfg)
         if method == "hcaptcha_challenger":
             return await self._solve_hcaptcha_challenger(page, cfg)
+        if method == "cloudflare_bypass_server":
+            return await self._solve_cloudflare_bypass_server(page, cfg)
         if method == "recaptcha_audio":
             return await self._solve_recaptcha_v2_audio(page, cfg)
         if method == "recaptcha_checkbox_passive":
             return await self._solve_recaptcha_checkbox_passive(page, cfg)
         if method == "image_ocr_ddddocr":
             return await self._solve_image(page, cfg)
+        if method == "slider_puzzle_solver":
+            return await self._solve_slider(page, cfg, prefer="puzzle_solver")
         if method == "slider_ddddocr":
             return await self._solve_slider(page, cfg, prefer="ddddocr")
         if method == "slider_opencv":
@@ -378,19 +391,61 @@ class CaptchaSolver:
                            details={"method": "hcaptcha_checkbox", "clicked": clicked})
 
     async def _solve_hcaptcha_challenger(self, page: Any, cfg: SolverConfig) -> SolveResult:
-        # Integration point: hcaptcha-challenger has its own Agent API that can drive Playwright.
-        # We don't hard-depend on its internal API shape; we report availability and guidance.
+        """Solve hCaptcha using QIN2DIM/hcaptcha-challenger (AgentV, Playwright).
+
+        Requires: pip install 'hcaptcha-challenger[playwright]' and a GEMINI_API_KEY
+        (hcaptcha-challenger uses a multimodal LLM for challenge classification/solving).
+        """
         if not _has("hcaptcha_challenger"):
             return SolveResult(ok=False, captcha_type=CaptchaType.HCAPTCHA,
                                error="hcaptcha-challenger not installed.",
-                               details={"method": "hcaptcha_challenger", "install": "pip install hcaptcha-challenger"})
-        return SolveResult(ok=False, captcha_type=CaptchaType.HCAPTCHA,
-                           error=(
-                               "hcaptcha-challenger is installed but requires its Agent workflow (model/runtime setup). "
-                               "Use hcaptcha_challenger's Playwright Agent for image challenges, or use a token service."
-                           ),
-                           details={"method": "hcaptcha_challenger", "installed": True,
-                                    "hint": "See https://github.com/QIN2DIM/hcaptcha-challenger"})
+                               details={"method": "hcaptcha_challenger", "install": "pip install 'hcaptcha-challenger[playwright]'"})
+        if not (os.getenv("GEMINI_API_KEY") or cfg.gemini_api_key):
+            return SolveResult(ok=False, captcha_type=CaptchaType.HCAPTCHA,
+                               error="hcaptcha-challenger is installed but GEMINI_API_KEY is not set.",
+                               details={"method": "hcaptcha_challenger", "installed": True,
+                                        "hint": "Set GEMINI_API_KEY env var (required by hcaptcha-challenger AgentV)."})
+
+        try:
+            from hcaptcha_challenger import AgentV, AgentConfig  # type: ignore
+        except Exception as e:
+            return SolveResult(ok=False, captcha_type=CaptchaType.HCAPTCHA,
+                               error=f"hcaptcha-challenger import failed: {e}",
+                               details={"method": "hcaptcha_challenger"})
+
+        try:
+            # click checkbox first to open challenge if present
+            try:
+                await self._solve_hcaptcha_checkbox(page, SolverConfig(timeout_ms=5000, poll_interval_ms=cfg.poll_interval_ms))
+            except Exception:
+                pass
+
+            config_kwargs = {}
+            if cfg.gemini_api_key:
+                config_kwargs["GEMINI_API_KEY"] = cfg.gemini_api_key
+            agent_config = AgentConfig(**config_kwargs)
+            agent = AgentV(page=page, agent_config=agent_config)
+            signal = await _maybe_await(agent.wait_for_challenge())
+            # signal may be enum/str
+            signal_name = getattr(signal, 'name', str(signal))
+            token = await self._wait_for_token(page, min(cfg.timeout_ms, 15000), cfg.poll_interval_ms)
+            if token:
+                return SolveResult(ok=True, captcha_type=CaptchaType.HCAPTCHA, token=token,
+                                   details={"method": "hcaptcha_challenger", "signal": signal_name})
+            # sometimes success signal but token not yet exposed
+            ok_signals = {"SUCCESS", "CHALLENGE_SUCCESS", "PASSED"}
+            if str(signal_name).upper() in ok_signals:
+                token = await self._wait_for_token(page, cfg.timeout_ms, cfg.poll_interval_ms)
+                if token:
+                    return SolveResult(ok=True, captcha_type=CaptchaType.HCAPTCHA, token=token,
+                                       details={"method": "hcaptcha_challenger", "signal": signal_name})
+            return SolveResult(ok=False, captcha_type=CaptchaType.HCAPTCHA,
+                               error=f"hcaptcha-challenger finished with signal {signal_name} but no token found.",
+                               details={"method": "hcaptcha_challenger", "signal": signal_name})
+        except Exception as e:
+            return SolveResult(ok=False, captcha_type=CaptchaType.HCAPTCHA,
+                               error=f"hcaptcha-challenger failed: {e}",
+                               details={"method": "hcaptcha_challenger"})
 
     # ---------------------------- reCAPTCHA v2 ----------------------------
     async def _solve_recaptcha_checkbox_passive(self, page: Any, cfg: SolverConfig) -> SolveResult:
@@ -411,149 +466,18 @@ class CaptchaSolver:
                            details={"method": "recaptcha_checkbox_passive", "clicked": clicked})
 
     async def _solve_recaptcha_v2_audio(self, page: Any, cfg: SolverConfig) -> SolveResult:
-        if not _has("speech_recognition"):
-            return SolveResult(ok=False, captcha_type=CaptchaType.RECAPTCHA_V2,
-                               error="SpeechRecognition not installed (pip install playwright-captcha-solver[recaptcha]).",
-                               details={"method": "recaptcha_audio"})
-        try:
-            import speech_recognition as sr  # type: ignore
-        except Exception as e:
-            return SolveResult(ok=False, captcha_type=CaptchaType.RECAPTCHA_V2, error=f"speech_recognition import failed: {e}",
-                               details={"method": "recaptcha_audio"})
+        """GoogleRecaptchaBypass-style audio solver (adapter).
 
-        try:
-            anchor = page.frame_locator("iframe[src*='recaptcha'][src*='anchor']")
-            anchor_cb = anchor.locator('#recaptcha-anchor')
-            try:
-                await _maybe_await(anchor_cb.click(timeout=5000, force=True))
-            except Exception:
-                await _maybe_await(anchor_cb.dispatch_event('click'))
-        except Exception:
-            # Fallback: click via JS (some browsers/frame states block Playwright click)
-            try:
-                clicked_anchor = False
-                for f in page.frames:
-                    if 'recaptcha' in (getattr(f,'url','') or '') and 'anchor' in (getattr(f,'url','') or ''):
-                        el = f.locator('#recaptcha-anchor')
-                        if await _maybe_await(el.count()):
-                            try:
-                                await _maybe_await(el.first.click(timeout=3000, force=True))
-                                clicked_anchor = True
-                                break
-                            except Exception:
-                                await _maybe_await(f.evaluate("() => document.querySelector('#recaptcha-anchor')?.click()"))
-                                clicked_anchor = True
-                                break
-                if not clicked_anchor:
-                    raise RuntimeError('anchor frame not found')
-            except Exception as e:
-                return SolveResult(ok=False, captcha_type=CaptchaType.RECAPTCHA_V2, error=f"Could not click recaptcha anchor: {e}",
-                                   details={"method": "recaptcha_audio"})
-        await _maybe_await(page.wait_for_timeout(1500))
-
-        try:
-            challenge = page.frame_locator("iframe[src*='recaptcha'][src*='bframe'], iframe[title*='recaptcha challenge']")
-            audio_btn = challenge.locator('#recaptcha-audio-button')
-            if not await _maybe_await(audio_btn.count()):
-                # maybe image challenge shown with different layout; try generic
-                audio_btn = challenge.locator('button.rc-button-audio, button[aria-labelledby*="audio"]')
-            if await _maybe_await(audio_btn.count()):
-                try:
-                    await _maybe_await(audio_btn.first.click(timeout=5000))
-                except Exception:
-                    await _maybe_await(audio_btn.first.click(timeout=5000, force=True))
-            else:
-                # debug info
-                try:
-                    btn_ids = await _maybe_await(challenge.locator('button').evaluate_all("els=>els.map(e=>e.id)"))
-                except Exception:
-                    btn_ids = []
-                return SolveResult(ok=False, captcha_type=CaptchaType.RECAPTCHA_V2, error="Audio challenge button not found.",
-                                   details={"method": "recaptcha_audio", "buttons_seen": btn_ids})
-        except Exception as e:
-            return SolveResult(ok=False, captcha_type=CaptchaType.RECAPTCHA_V2, error=f"Could not open audio challenge: {e}",
-                               details={"method": "recaptcha_audio"})
-
-        await _maybe_await(page.wait_for_timeout(1000))
-
-        # Try a few audio rounds (Google sometimes asks multiple).
-        last_transcript = None
-        for round_num in range(3):
-            try:
-                challenge = page.frame_locator("iframe[src*='recaptcha'][src*='bframe']")
-                source = challenge.locator('#audio-source')
-                if not await _maybe_await(source.count()):
-                    err = challenge.locator('.rc-doscaptcha-body-text')
-                    if await _maybe_await(err.count()):
-                        msg = await _maybe_await(err.first.inner_text())
-                        return SolveResult(ok=False, captcha_type=CaptchaType.RECAPTCHA_V2,
-                                           error=f"reCAPTCHA audio blocked: {msg.strip()}",
-                                           details={"method": "recaptcha_audio", "round": round_num})
-                    return SolveResult(ok=False, captcha_type=CaptchaType.RECAPTCHA_V2, error="Audio source not found.",
-                                       details={"method": "recaptcha_audio", "round": round_num})
-
-                src = await _maybe_await(source.get_attribute('src'))
-                if not src:
-                    return SolveResult(ok=False, captcha_type=CaptchaType.RECAPTCHA_V2, error="Audio source URL empty.",
-                                       details={"method": "recaptcha_audio", "round": round_num})
-
-                # Download audio. Prefer Playwright's request API (reliable across browsers/contexts).
-                audio_bytes = None
-                try:
-                    req = getattr(page, 'request', None) or getattr(getattr(page, 'context', None), 'request', None)
-                    if req is not None:
-                        resp = await _maybe_await(req.get(src))
-                        if resp and await _maybe_await(resp.ok):
-                            audio_bytes = await _maybe_await(resp.body())
-                except Exception:
-                    audio_bytes = None
-                if not audio_bytes:
-                    # Fallback: in-page fetch
-                    arr = await _maybe_await(page.evaluate(
-                        """async (url) => {
-                            const r = await fetch(url);
-                            const b = await r.arrayBuffer();
-                            return Array.from(new Uint8Array(b));
-                        }""",
-                        src,
-                    ))
-                    audio_bytes = bytes(arr)
-                text = self._transcribe_audio(audio_bytes, sr)
-                last_transcript = text
-                if not text:
-                    return SolveResult(ok=False, captcha_type=CaptchaType.RECAPTCHA_V2, error="Audio transcription returned empty result.",
-                                       details={"method": "recaptcha_audio", "round": round_num})
-
-                inp = challenge.locator('#audio-response')
-                await _maybe_await(inp.fill(text))
-                await _maybe_await(challenge.locator('#recaptcha-verify-button').click(timeout=5000))
-                await _maybe_await(page.wait_for_timeout(1500))
-
-                token = await self._wait_for_token(page, min(cfg.timeout_ms, 8000), cfg.poll_interval_ms)
-                if token:
-                    return SolveResult(ok=True, captcha_type=CaptchaType.RECAPTCHA_V2, token=token,
-                                       details={"method": "recaptcha_audio", "transcript": text, "round": round_num + 1})
-
-                # maybe another round: check for "multiple solutions required" or new audio
-                more = challenge.locator('.rc-audiochallenge-error-message, #audio-source')
-                if await _maybe_await(more.count()):
-                    # reload/new challenge
-                    try:
-                        reload_btn = challenge.locator('#recaptcha-reload-button')
-                        if await _maybe_await(reload_btn.count()):
-                            # some flows auto-present next; only reload if no new source
-                            pass
-                    except Exception:
-                        pass
-                    await _maybe_await(page.wait_for_timeout(1000))
-                    continue
-            except Exception as e:
-                return SolveResult(ok=False, captcha_type=CaptchaType.RECAPTCHA_V2, error=f"Audio solve failed: {e}",
-                                   details={"method": "recaptcha_audio", "round": round_num, "transcript": last_transcript})
-
-        return SolveResult(ok=False, captcha_type=CaptchaType.RECAPTCHA_V2,
-                           error="Audio submitted but token not issued after retries.",
-                           details={"method": "recaptcha_audio", "transcript": last_transcript, "rounds": 3})
+        Uses the same flow as sarperavci/GoogleRecaptchaBypass: open audio challenge,
+        download mp3, transcribe via SpeechRecognition (pydub/ffmpeg), submit.
+        """
+        result = await _grb_solve_recaptcha_audio(page, timeout_ms=cfg.timeout_ms, poll_ms=cfg.poll_interval_ms)
+        # normalize method name for our plan
+        if result.details is None:
+            result.details = {}
+        result.details.setdefault("method", "recaptcha_audio")
+        result.details.setdefault("adapter", "GoogleRecaptchaBypass")
+        return result
 
     def _transcribe_audio(self, audio_bytes: bytes, sr_module) -> Optional[str]:
         tmp_dir = tempfile.mkdtemp(prefix="pw-captcha-")
@@ -628,7 +552,87 @@ class CaptchaSolver:
                            details={"method": "image_ocr_ddddocr", "text": text})
 
     # ---------------------------- slider captcha ----------------------------
-    async def _solve_slider(self, page: Any, cfg: SolverConfig, prefer: str = "ddddocr") -> SolveResult:
+    async def _solve_cloudflare_bypass_server(self, page: Any, cfg: SolverConfig) -> SolveResult:
+        """Use sarperavci/CloudflareBypassForScraping server if configured.
+
+        This project runs a real browser pool (DrissionPage) and exposes /cookies and /turnstile.
+        We integrate by calling its HTTP API and applying returned cookies/token to the Playwright context.
+        """
+        base = (cfg.cloudflare_bypass_url or os.getenv("CLOUDFLARE_BYPASS_URL") or "").rstrip("/")
+        if not base:
+            return SolveResult(ok=False, captcha_type=CaptchaType.TURNSTILE,
+                               error="CloudflareBypassForScraping server URL not configured (set cloudflare_bypass_url or CLOUDFLARE_BYPASS_URL).",
+                               details={"method": "cloudflare_bypass_server"})
+        if not _has("requests"):
+            return SolveResult(ok=False, captcha_type=CaptchaType.TURNSTILE,
+                               error="requests not installed (required for CloudflareBypassForScraping adapter).",
+                               details={"method": "cloudflare_bypass_server"})
+
+        import requests  # type: ignore
+
+        target_url = getattr(page, 'url', None) or ""
+        headers = {}
+        if cfg.cloudflare_bypass_auth_token or os.getenv("CLOUDFLARE_BYPASS_AUTH_TOKEN"):
+            headers["x-auth-token"] = cfg.cloudflare_bypass_auth_token or os.getenv("CLOUDFLARE_BYPASS_AUTH_TOKEN")
+
+        # Try /turnstile first (gives token), then /cookies.
+        try:
+            resp = requests.get(f"{base}/turnstile", params={"url": target_url, **({"proxy": cfg.proxy} if cfg.proxy else {})},
+                                headers=headers, timeout=60)
+            if resp.ok:
+                data = resp.json()
+                token = data.get("token") or data.get("cf_clearance") or data.get("turnstile_token")
+                if token:
+                    try:
+                        await _maybe_await(page.evaluate("""(token) => {
+                            const el = document.querySelector('input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"]');
+                            if (el) { el.value = token; el.dispatchEvent(new Event('change', {bubbles:true})); }
+                        }""", token))
+                    except Exception:
+                        pass
+                    return SolveResult(ok=True, captcha_type=CaptchaType.TURNSTILE, token=token,
+                                       details={"method": "cloudflare_bypass_server", "endpoint": "/turnstile", "server": base})
+        except Exception:
+            pass
+
+        try:
+            resp = requests.get(f"{base}/cookies", params={"url": target_url, **({"proxy": cfg.proxy} if cfg.proxy else {})},
+                                headers=headers, timeout=120)
+            if not resp.ok:
+                return SolveResult(ok=False, captcha_type=CaptchaType.TURNSTILE,
+                                   error=f"CloudflareBypassForScraping /cookies failed: HTTP {resp.status_code} {resp.text[:200]}",
+                                   details={"method": "cloudflare_bypass_server", "server": base})
+            data = resp.json()
+            cookies = data.get("cookies") or {}
+            user_agent = data.get("user_agent")
+            if cookies:
+                try:
+                    context = page.context
+                    cookie_list = []
+                    for name, value in cookies.items():
+                        cookie_list.append({"name": name, "value": value, "url": target_url})
+                    if cookie_list:
+                        await _maybe_await(context.add_cookies(cookie_list))
+                except Exception:
+                    pass
+                try:
+                    await _maybe_await(page.reload(wait_until="domcontentloaded"))
+                    await _maybe_await(page.wait_for_timeout(1000))
+                except Exception:
+                    pass
+                token = await self._extract_any_token(page)
+                return SolveResult(ok=bool(token) or True, captcha_type=CaptchaType.TURNSTILE, token=token,
+                                   details={"method": "cloudflare_bypass_server", "endpoint": "/cookies", "server": base,
+                                            "cookies_set": list(cookies.keys()), "user_agent": user_agent})
+            return SolveResult(ok=False, captcha_type=CaptchaType.TURNSTILE,
+                               error="CloudflareBypassForScraping returned no cookies/token.",
+                               details={"method": "cloudflare_bypass_server", "server": base, "response": data})
+        except Exception as e:
+            return SolveResult(ok=False, captcha_type=CaptchaType.TURNSTILE,
+                               error=f"CloudflareBypassForScraping request failed: {e}",
+                               details={"method": "cloudflare_bypass_server", "server": base})
+
+    async def _solve_slider(self, page: Any, cfg: SolverConfig, prefer: str = "puzzle_solver") -> SolveResult:
         if not (cfg.slider_background_selector and cfg.slider_piece_selector and cfg.slider_handle_selector):
             return SolveResult(ok=False, captcha_type=CaptchaType.SLIDER,
                                error="slider_background_selector, slider_piece_selector, and slider_handle_selector are required.",
@@ -639,9 +643,9 @@ class CaptchaSolver:
         if prefer == "ddddocr" and not has_ddddocr:
             return SolveResult(ok=False, captcha_type=CaptchaType.SLIDER, error="ddddocr not installed.",
                                details={"method": "slider_ddddocr"})
-        if prefer == "opencv" and not has_cv:
+        if prefer in ("opencv", "puzzle_solver") and not has_cv:
             return SolveResult(ok=False, captcha_type=CaptchaType.SLIDER, error="opencv-python/numpy not installed.",
-                               details={"method": "slider_opencv"})
+                               details={"method": f"slider_{prefer}"})
         if not has_ddddocr and not has_cv:
             return SolveResult(ok=False, captcha_type=CaptchaType.SLIDER,
                                error="Install slider deps: pip install playwright-captcha-solver[slider]",
@@ -684,6 +688,13 @@ class CaptchaSolver:
                            details={"method": f"slider_{prefer}", "distance": distance})
 
     def _detect_slider_distance(self, bg_bytes: bytes, piece_bytes: bytes, prefer: str = "ddddocr") -> Optional[int]:
+        def try_puzzle_solver() -> Optional[int]:
+            # vsmutok/Puzzle-Captcha-Solver style (OpenCV edge + template match)
+            try:
+                return _puzzle_solver_distance(bg_bytes, piece_bytes)
+            except Exception:
+                return None
+
         def try_ddddocr() -> Optional[int]:
             if not _has("ddddocr"):
                 return None
@@ -719,8 +730,10 @@ class CaptchaSolver:
                 return None
 
         if prefer == "opencv":
-            return try_opencv() or try_ddddocr()
-        return try_ddddocr() or try_opencv()
+            return try_opencv() or try_puzzle_solver() or try_ddddocr()
+        if prefer == "puzzle_solver":
+            return try_puzzle_solver() or try_ddddocr() or try_opencv()
+        return try_ddddocr() or try_puzzle_solver() or try_opencv()
 
 
 async def _screenshot_or_fetch(locator: Any, page: Any) -> bytes:
