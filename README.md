@@ -177,3 +177,33 @@ Depending on the target, combine this package with:
 - **Turnstile managed/interactive** challenges may require a real-looking fingerprint and good IP.
 - Tokens are short-lived and tied to the browser session/IP — submit them in the same context.
 - This project does not include or promote bypassing access controls on third-party systems without permission.
+
+## How to use
+
+See the full step-by-step guide: [`docs/HOW_TO_USE.md`](docs/HOW_TO_USE.md).
+
+Quick start:
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[all]"
+python -m playwright install chromium
+# for reCAPTCHA audio: install ffmpeg (brew install ffmpeg)
+```
+
+```python
+import asyncio
+from playwright.async_api import async_playwright
+from playwright_captcha import solve_captcha
+
+async def main():
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=False)
+        page = await browser.new_page()
+        await page.goto("https://example.com")
+        result = await solve_captcha(page)  # detect -> plan -> solve
+        print(result.ok, result.captcha_type, result.attempts)
+        await browser.close()
+
+asyncio.run(main())
+```
