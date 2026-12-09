@@ -3,9 +3,9 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "playwright-captcha-solver"
+name = "universal-captcha-solver"
 version = "0.1.0"
-description = "One-call captcha solving for Playwright using open-source solvers."
+description = "One-call Playwright captcha solver: detect captcha type, plan alternatives (incl. audio), and solve with open-source tools."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
@@ -13,6 +13,11 @@ authors = [{name = "OpenCode"}]
 dependencies = [
   "playwright>=1.40",
 ]
+
+[project.urls]
+Homepage = "https://github.com/gagandeep/universal-captcha-solver"
+Repository = "https://github.com/gagandeep/universal-captcha-solver"
+Issues = "https://github.com/gagandeep/universal-captcha-solver/issues"
 
 [project.optional-dependencies]
 image = ["ddddocr>=1.4.11", "Pillow>=10.0.0"]
