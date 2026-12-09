@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "playwright-captcha-solver"
+version = "0.1.0"
+description = "One-call captcha solving for Playwright using open-source solvers."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "OpenCode"}]
+dependencies = [
+  "playwright>=1.40",
+]
+
+[project.optional-dependencies]
+image = ["ddddocr>=1.4.11", "Pillow>=10.0.0"]
+slider = ["ddddocr>=1.4.11", "opencv-python-headless>=4.8.0", "numpy>=1.24.0"]
+recaptcha = ["SpeechRecognition>=3.10.0", "pydub>=0.25.1"]
+stealth = ["playwright-stealth>=1.0.6"]
+all = [
+  "ddddocr>=1.4.11",
+  "Pillow>=10.0.0",
+  "opencv-python-headless>=4.8.0",
+  "numpy>=1.24.0",
+  "SpeechRecognition>=3.10.0",
+  "pydub>=0.25.1",
+  "playwright-stealth>=1.0.6",
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
